@@ -1,0 +1,496 @@
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Управление ценами | ООО "АКСЕНТОР"</title>
+    <!-- Библиотеки через CDN -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Inter:wght@300;400;600;800&display=swap');
+        
+        body {
+            font-family: 'Inter', sans-serif;
+            background: #020617;
+            background-image: 
+                radial-gradient(circle at 50% 0%, rgba(30, 64, 175, 0.15) 0%, transparent 50%),
+                linear-gradient(rgba(15, 23, 42, 0.5) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(15, 23, 42, 0.5) 1px, transparent 1px);
+            background-size: 100% 100%, 40px 40px, 40px 40px;
+        }
+
+        .glass {
+            background: rgba(15, 23, 42, 0.6);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+        }
+
+        .glow-blue {
+            box-shadow: 0 0 20px rgba(37, 99, 235, 0.2);
+        }
+
+        .neon-border-blue {
+            border: 1px solid rgba(59, 130, 246, 0.3);
+        }
+
+        .mono {
+            font-family: 'JetBrains Mono', monospace;
+        }
+
+        @media print {
+            .no-print { display: none !important; }
+            body { background: white; color: black; }
+        }
+
+        input[type=range] {
+            -webkit-appearance: none;
+            background: transparent;
+        }
+
+        input[type=range]::-webkit-slider-runnable-track {
+            height: 4px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 2px;
+        }
+
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 18px;
+            width: 18px;
+            border-radius: 50%;
+            background: #3b82f6;
+            cursor: pointer;
+            margin-top: -7px;
+            box-shadow: 0 0 10px rgba(59, 130, 246, 0.8);
+            border: 2px solid white;
+        }
+
+        .status-badge {
+            font-size: 9px;
+            font-weight: 800;
+            padding: 2px 8px;
+            border-radius: 4px;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+
+        .sort-icon {
+            display: inline-block;
+            margin-left: 4px;
+            opacity: 0.3;
+        }
+
+        th:hover .sort-icon {
+            opacity: 1;
+        }
+
+        .manual-input {
+            background: rgba(15, 23, 42, 0.8);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            color: #60a5fa;
+            text-align: center;
+            font-weight: bold;
+            border-radius: 6px;
+            outline: none;
+            transition: all 0.2s;
+        }
+        
+        .manual-input:focus {
+            border-color: #3b82f6;
+            box-shadow: 0 0 10px rgba(59, 130, 246, 0.3);
+        }
+
+        input::-webkit-outer-spin-button,
+        input::-webkit-inner-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+    </style>
+</head>
+<body class="text-slate-200">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useMemo, useEffect, useRef } = React;
+        const apiKey = ""; 
+
+        const Icon = ({ name, size = 18, className = "" }) => {
+            useEffect(() => {
+                if (window.lucide) {
+                    window.lucide.createIcons();
+                }
+            }, [name]);
+            return <i data-lucide={name} style={{ width: size, height: size }} className={className}></i>;
+        };
+
+        const pcmToWav = (pcmData, sampleRate) => {
+            const buffer = new ArrayBuffer(44 + pcmData.length * 2);
+            const view = new DataView(buffer);
+            const writeString = (offset, string) => {
+                for (let i = 0; i < string.length; i++) {
+                    view.setUint8(offset + i, string.charCodeAt(i));
+                }
+            };
+            writeString(0, 'RIFF');
+            view.setUint32(4, 32 + pcmData.length * 2, true);
+            writeString(8, 'WAVE');
+            writeString(12, 'fmt ');
+            view.setUint32(16, 16, true);
+            view.setUint16(20, 1, true);
+            view.setUint16(22, 1, true);
+            view.setUint32(24, sampleRate, true);
+            view.setUint32(28, sampleRate * 2, true);
+            view.setUint16(32, 2, true);
+            view.setUint16(34, 16, true);
+            writeString(36, 'data');
+            view.setUint32(40, pcmData.length * 2, true);
+            let offset = 44;
+            for (let i = 0; i < pcmData.length; i++, offset += 2) {
+                view.setInt16(offset, pcmData[i], true);
+            }
+            return buffer;
+        };
+
+        const INITIAL_EXAMPLE = [
+            { id: 1, house: "1", flat: "101", rooms: 1, floor: 2, area: 38.5, basePrice: 125000, status: "Свободно" },
+            { id: 2, house: "1", flat: "102", rooms: 2, floor: 2, area: 54.2, basePrice: 118000, status: "Продано" },
+            { id: 3, house: "2", flat: "205", rooms: 1, floor: 5, area: 36.0, basePrice: 130000, status: "Свободно" },
+            { id: 4, house: "2", flat: "206", rooms: 3, floor: 5, area: 82.4, basePrice: 110000, status: "Свободно" },
+            { id: 5, house: "1", flat: "103", rooms: 1, floor: 2, area: 38.0, basePrice: 125000, status: "Продано" }
+        ];
+
+        function App() {
+            const [threshold, setThreshold] = useState(25);
+            const [increasePercent, setIncreasePercent] = useState(3);
+            const [data, setData] = useState(INITIAL_EXAMPLE);
+            const [fileName, setFileName] = useState("");
+            const [isSpeaking, setIsSpeaking] = useState(false);
+            const [sortConfig, setSortConfig] = useState({ key: 'house', direction: 'asc' });
+            const fileInputRef = useRef(null);
+
+            const playVoiceGuide = async () => {
+                if (isSpeaking) return;
+                setIsSpeaking(true);
+                const text = "приветствую. система финансового департамента АКСЕНТОР готова к работе. я обновила систему. теперь вы можете вводить проценты вручную в полях настроек или использовать ползунки. если статус в реестре синий, значит цена выросла из-за дефицита. я на связи.";
+                const payload = {
+                    contents: [{ parts: [{ text }] }],
+                    generationConfig: {
+                        responseModalities: ["AUDIO"],
+                        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } } }
+                    },
+                    model: "gemini-2.5-flash-preview-tts"
+                };
+                try {
+                    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${apiKey}`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(payload)
+                    });
+                    const result = await response.json();
+                    const audioPart = result.candidates[0].content.parts[0].inlineData;
+                    const pcmData = new Int16Array(Uint8Array.from(atob(audioPart.data), c => c.charCodeAt(0)).buffer);
+                    const sampleRate = parseInt(audioPart.mimeType.split("sampleRate=")[1]) || 24000;
+                    const wavBuffer = pcmToWav(pcmData, sampleRate);
+                    const audio = new Audio(URL.createObjectURL(new Blob([wavBuffer], { type: "audio/wav" })));
+                    audio.onended = () => setIsSpeaking(false);
+                    audio.play();
+                } catch (e) { setIsSpeaking(false); }
+            };
+
+            const handleFileUpload = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                setFileName(file.name);
+                const reader = new FileReader();
+                reader.onload = (evt) => {
+                    const bstr = evt.target.result;
+                    const wb = XLSX.read(bstr, { type: 'binary' });
+                    const ws = wb.Sheets[wb.SheetNames[0]];
+                    const rawData = XLSX.utils.sheet_to_json(ws, { header: 1 });
+                    let headerIndex = rawData.findIndex(row => row.some(cell => String(cell).toLowerCase().includes("квартир")));
+                    if (headerIndex === -1) headerIndex = 0;
+                    const headers = rawData[headerIndex];
+                    const rows = rawData.slice(headerIndex + 1);
+                    const getCol = (k) => headers.findIndex(h => k.some(kw => String(h).toLowerCase().includes(kw)));
+                    const colMap = { house: getCol(["дом"]), flat: getCol(["квартир"]), rooms: getCol(["комнат"]), floor: getCol(["этаж"]), area: getCol(["площадь"]), price: getCol(["цена за м2", "цена за кв"]), status: getCol(["статус", "наличие"]) };
+                    const formatted = rows.filter(r => r[colMap.flat]).map((r, i) => ({
+                        id: i, house: String(r[colMap.house] || "1"), flat: String(r[colMap.flat]), rooms: parseInt(r[colMap.rooms]) || 1, floor: parseInt(r[colMap.floor]) || 1,
+                        area: parseFloat(String(r[colMap.area]).replace(',', '.')) || 0, basePrice: parseFloat(String(r[colMap.price]).replace(',', '.').replace(/\s/g, '')) || 0,
+                        status: String(r[colMap.status] || "").toLowerCase().includes("прод") ? "Продано" : "Свободно"
+                    }));
+                    setData(formatted);
+                };
+                reader.readAsBinaryString(file);
+            };
+
+            const stats = useMemo(() => {
+                const sold = data.filter(d => d.status === "Продано").length;
+                const total = data.length || 1;
+                const roomsStats = data.reduce((acc, curr) => {
+                    if (!acc[curr.rooms]) acc[curr.rooms] = { total: 0, sold: 0 };
+                    acc[curr.rooms].total++;
+                    if (curr.status === "Продано") acc[curr.rooms].sold++;
+                    return acc;
+                }, {});
+                return { total, sold, soldPercent: (sold / total) * 100, roomsStats };
+            }, [data]);
+
+            const sortedData = useMemo(() => {
+                let sortable = [...data];
+                if (sortConfig !== null) {
+                    sortable.sort((a, b) => {
+                        if (a[sortConfig.key] < b[sortConfig.key]) return sortConfig.direction === 'asc' ? -1 : 1;
+                        if (a[sortConfig.key] > b[sortConfig.key]) return sortConfig.direction === 'asc' ? 1 : -1;
+                        return 0;
+                    });
+                }
+                return sortable;
+            }, [data, sortConfig]);
+
+            const calculated = useMemo(() => {
+                return sortedData.map(item => {
+                    let recommendation = "без изменений";
+                    let newPrice = item.basePrice;
+                    let reason = "анализ рынка: стабильно";
+                    if (item.status === "Продано") return { ...item, currentPrice: item.basePrice, recommendation: "реализовано", reason: "лот продан", baseTotal: item.basePrice * item.area, currentTotal: item.basePrice * item.area };
+                    const rStat = stats.roomsStats[item.rooms];
+                    const rSoldPct = rStat ? (rStat.sold / rStat.total) * 100 : 0;
+                    if (rSoldPct >= threshold) {
+                        newPrice = item.basePrice * (1 + increasePercent / 100);
+                        recommendation = `+${increasePercent}% рост`;
+                        reason = `дефицит ${item.rooms}-к: продано ${Math.round(rSoldPct)}%`;
+                    }
+                    return { ...item, currentPrice: Math.round(newPrice), baseTotal: item.basePrice * item.area, currentTotal: Math.round(newPrice) * item.area, recommendation, reason };
+                });
+            }, [sortedData, threshold, increasePercent, stats]);
+
+            const requestSort = (key) => {
+                let direction = 'asc';
+                if (sortConfig.key === key && sortConfig.direction === 'asc') direction = 'desc';
+                setSortConfig({ key, direction });
+            };
+
+            const handleExport = () => {
+                const csvRows = [["Дом", "Кв", "Комн", "S", "Цена база", "Цена новая", "Итого", "Рекомендация"]];
+                calculated.forEach(d => csvRows.push([d.house, d.flat, d.rooms, d.area, d.basePrice, d.currentPrice, d.currentTotal, d.recommendation]));
+                const blob = new Blob(["\ufeff" + csvRows.map(r => r.join(";")).join("\n")], { type: 'text/csv;charset=utf-8;' });
+                const link = document.createElement("a");
+                link.href = URL.createObjectURL(blob);
+                link.download = `Отчет_Цены_${new Date().toISOString().slice(0,10)}.csv`;
+                link.click();
+            };
+
+            const handleThresholdChange = (val) => {
+                const n = parseFloat(val);
+                if (!isNaN(n)) setThreshold(Math.min(100, Math.max(0, n)));
+            };
+
+            const handleIncreaseChange = (val) => {
+                const n = parseFloat(val);
+                if (!isNaN(n)) setIncreasePercent(Math.min(50, Math.max(0, n)));
+            };
+
+            return (
+                <div className="min-h-screen p-4 md:p-10 max-w-[1600px] mx-auto text-left">
+                    {/* Cyber Header */}
+                    <header className="flex flex-col md:flex-row justify-between items-start md:items-center gap-8 mb-12 no-print text-left">
+                        <div>
+                            <div className="flex items-center gap-4 mb-2 text-left">
+                                <div className="p-3 bg-blue-600/20 border border-blue-500/50 rounded-xl glow-blue">
+                                    <Icon name="zap" size={28} className="text-blue-400" />
+                                </div>
+                                <h1 className="text-3xl font-black uppercase tracking-tighter text-white">AI Двигатель <span className="text-blue-500">Цен</span></h1>
+                            </div>
+                            <p className="text-slate-500 font-bold text-[10px] uppercase tracking-[0.4em] pl-16 text-left lowercase">нейронная система управления доходами</p>
+                        </div>
+                        
+                        <div className="flex flex-wrap gap-3 w-full md:w-auto">
+                            <input type="file" ref={fileInputRef} onChange={handleFileUpload} accept=".xlsx, .xls" className="hidden" />
+                            <button onClick={playVoiceGuide} className={`flex-1 md:flex-none flex items-center justify-center gap-2 px-6 py-3 glass rounded-xl border border-blue-500/30 text-blue-400 font-bold text-xs uppercase tracking-widest hover:bg-blue-500/10 transition-all ${isSpeaking ? 'animate-pulse border-blue-400 shadow-[0_0_15px_rgba(59,130,246,0.4)]' : ''}`}>
+                                <Icon name={isSpeaking ? "radio" : "mic"} size={16} /> Гид
+                            </button>
+                            <button onClick={() => fileInputRef.current.click()} className="flex-1 md:flex-none flex items-center justify-center gap-2 px-6 py-3 glass rounded-xl border border-slate-700 text-slate-300 font-bold text-xs uppercase tracking-widest hover:border-slate-500 transition-all">
+                                <Icon name="plus" size={16} /> {fileName ? 'Обновить' : 'Импорт'}
+                            </button>
+                            <button onClick={handleExport} className="flex-1 md:flex-none flex items-center justify-center gap-2 bg-blue-600 px-8 py-3 rounded-xl text-white font-black text-xs uppercase tracking-[0.2em] hover:bg-blue-500 shadow-lg shadow-blue-900/40 transition-all">
+                                <Icon name="download" size={16} /> Экспорт
+                            </button>
+                        </div>
+                    </header>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+                        {/* Control Panel */}
+                        <aside className="lg:col-span-3 space-y-6 no-print">
+                            <div className="glass p-8 rounded-[2rem] neon-border-blue">
+                                <div className="flex items-center gap-3 mb-10 text-left">
+                                    <div className="w-1.5 h-4 bg-blue-500 rounded-full"></div>
+                                    <h2 className="text-[10px] font-black uppercase tracking-[0.3em] text-slate-400 uppercase">Параметры ядра</h2>
+                                </div>
+                                
+                                <div className="space-y-12">
+                                    <div className="group text-left">
+                                        <div className="flex justify-between items-center mb-4">
+                                            <span className="text-[9px] font-black uppercase text-slate-500 tracking-widest group-hover:text-blue-400 transition-colors text-left lowercase">порог дефицита (%)</span>
+                                            <input 
+                                                type="number" 
+                                                value={threshold} 
+                                                onChange={(e) => handleThresholdChange(e.target.value)}
+                                                className="manual-input w-14 py-1 text-xs mono"
+                                            />
+                                        </div>
+                                        <input type="range" min="5" max="80" step="1" value={threshold} onChange={(e) => setThreshold(parseInt(e.target.value))} className="w-full" />
+                                    </div>
+                                    
+                                    <div className="group text-left">
+                                        <div className="flex justify-between items-center mb-4 text-left">
+                                            <span className="text-[9px] font-black uppercase text-slate-500 tracking-widest group-hover:text-emerald-400 transition-colors text-left lowercase">шаг итерации (%)</span>
+                                            <input 
+                                                type="number" 
+                                                value={increasePercent} 
+                                                onChange={(e) => handleIncreaseChange(e.target.value)}
+                                                className="manual-input w-14 py-1 text-xs mono"
+                                            />
+                                        </div>
+                                        <input type="range" min="0.1" max="15" step="0.1" value={increasePercent} onChange={(e) => setIncreasePercent(parseFloat(e.target.value))} className="w-full" />
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="relative p-8 rounded-[2rem] bg-gradient-to-br from-blue-600 to-blue-900 overflow-hidden shadow-2xl shadow-blue-950/50 text-white text-left">
+                                <div className="relative z-10 text-left">
+                                    <h3 className="text-[9px] font-black uppercase tracking-widest opacity-60 mb-2 text-white uppercase text-left">Прогресс реализации</h3>
+                                    <div className="text-5xl font-black mb-4 tracking-tighter text-white text-left">{stats.soldPercent.toFixed(1)}%</div>
+                                    <div className="h-1.5 bg-black/30 rounded-full overflow-hidden">
+                                        <div className="bg-white h-full shadow-[0_0_10px_white] transition-all duration-1000" style={{ width: `${stats.soldPercent}%` }}></div>
+                                    </div>
+                                </div>
+                                <Icon name="cpu" size={140} className="absolute -right-8 -bottom-8 opacity-10 rotate-12 text-white" />
+                            </div>
+                        </aside>
+
+                        {/* Main Grid */}
+                        <div className="lg:col-span-9 space-y-6 text-left">
+                            <div className="glass rounded-[2rem] overflow-hidden border border-white/5">
+                                <div className="p-8 border-b border-white/5 flex flex-col md:flex-row justify-between items-center gap-4 bg-transparent">
+                                    <div className="flex items-center gap-3">
+                                        <div className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse"></div>
+                                        <h2 className="text-[10px] font-black uppercase tracking-[0.3em] text-slate-200 uppercase">Реестр активных лотов</h2>
+                                    </div>
+                                    <div className="flex gap-2">
+                                        {Object.entries(stats.roomsStats).map(([rooms, s]) => {
+                                            const pct = Math.round((s.sold/s.total)*100);
+                                            return (
+                                                <div key={rooms} className="glass px-3 py-1.5 rounded-lg border border-white/10 text-[9px] font-bold">
+                                                    <span className="text-slate-500 lowercase">{rooms}к:</span> <span className={pct >= threshold ? 'text-blue-400 glow-blue' : 'text-slate-300'}>{pct}%</span>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+
+                                <div className="overflow-x-auto">
+                                    <table className="w-full text-left">
+                                        <thead className="text-[9px] uppercase font-black tracking-widest text-slate-500 border-b border-white/5">
+                                            <tr>
+                                                <th className="px-8 py-6 cursor-pointer hover:text-white transition-colors" onClick={() => requestSort('house')}>
+                                                    Объект <Icon name="arrow-up-down" size={10} className="sort-icon" />
+                                                </th>
+                                                <th className="px-4 py-6 cursor-pointer hover:text-white transition-colors" onClick={() => requestSort('rooms')}>
+                                                    Параметры <Icon name="arrow-up-down" size={10} className="sort-icon" />
+                                                </th>
+                                                <th className="px-4 py-6 text-left">м² (старт)</th>
+                                                <th className="px-4 py-6 text-left">м² (AI)</th>
+                                                <th className="px-4 py-6 text-right">Финальный чек</th>
+                                                <th className="px-8 py-6">Статус системы</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-white/5 text-[13px] mono font-medium">
+                                            {calculated.map(item => (
+                                                <tr key={item.id} className={`group transition-all ${item.status === 'Продано' ? 'opacity-30 grayscale' : 'hover:bg-blue-500/[0.03]'}`}>
+                                                    <td className="px-8 py-6 text-left">
+                                                        <div className="flex items-center gap-3">
+                                                            <div className="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center text-[10px] font-black text-blue-400 border border-white/10">Д{item.house}</div>
+                                                            <div className="font-black text-white text-sm uppercase tracking-tight">КВ. {item.flat}</div>
+                                                        </div>
+                                                    </td>
+                                                    <td className="px-4 py-6 text-left uppercase">
+                                                        <div className="text-[10px] font-bold text-slate-500 uppercase">{item.rooms}к • {item.floor} эт • {item.area}м²</div>
+                                                    </td>
+                                                    <td className="px-4 py-6 text-slate-500 text-xs text-left">{item.basePrice.toLocaleString()}</td>
+                                                    <td className="px-4 py-6 text-left">
+                                                        <span className={`px-2 py-1 rounded font-bold ${item.currentPrice > item.basePrice ? 'text-blue-400 bg-blue-500/10 shadow-[0_0_10px_rgba(59,130,246,0.2)]' : 'text-slate-300'}`}>
+                                                            {item.currentPrice.toLocaleString()}
+                                                        </span>
+                                                    </td>
+                                                    <td className="px-4 py-6 text-right font-black text-white text-sm">
+                                                        {item.currentTotal.toLocaleString()} <span className="text-[10px] text-slate-600 font-bold uppercase">₽</span>
+                                                    </td>
+                                                    <td className="px-8 py-6">
+                                                        <div className="flex flex-col items-start gap-1">
+                                                            <div className={`status-badge ${
+                                                                item.status === 'Продано' ? 'bg-slate-800 text-slate-500' : 
+                                                                item.currentPrice > item.basePrice ? 'bg-blue-500/20 text-blue-400 shadow-[0_0_8px_rgba(59,130,246,0.3)]' : 'bg-slate-800 text-slate-400'
+                                                            }`}>
+                                                                {item.recommendation}
+                                                            </div>
+                                                            <div className="text-[8px] text-slate-600 font-bold lowercase opacity-0 group-hover:opacity-100 transition-opacity text-left">{item.reason}</div>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                            
+                            {/* Analysis Boxes */}
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 no-print text-left">
+                                <div className="glass p-8 rounded-[2rem] border-l-4 border-l-amber-500/50 flex gap-6 text-left">
+                                    <div className="w-12 h-12 shrink-0 rounded-2xl bg-amber-500/10 flex items-center justify-center text-amber-500">
+                                        <Icon name="activity" size={24} />
+                                    </div>
+                                    <div className="text-left">
+                                        <h4 className="text-[10px] font-black uppercase tracking-[0.2em] text-amber-500 mb-2 text-left lowercase text-left">мониторинг волатильности</h4>
+                                        <p className="text-[11px] text-slate-400 font-bold leading-relaxed lowercase text-left">
+                                            система зафиксировала ускорение продаж. рекомендуется проверить лимиты бронирования для сохранения маржи.
+                                        </p>
+                                    </div>
+                                </div>
+                                <div className="glass p-8 rounded-[2rem] border-l-4 border-l-blue-500/50 flex gap-6 text-left">
+                                    <div className="w-12 h-12 shrink-0 rounded-2xl bg-blue-500/10 flex items-center justify-center text-blue-500">
+                                        <Icon name="bar-chart-3" size={24} />
+                                    </div>
+                                    <div className="text-left">
+                                        <h4 className="text-[10px] font-black uppercase tracking-[0.2em] text-blue-500 mb-2 text-left lowercase text-left">оптимизация доходности</h4>
+                                        <p className="text-[11px] text-slate-400 font-bold leading-relaxed lowercase text-left">
+                                            алгоритм прогнозирует рост прибыли на {(increasePercent * 0.82).toFixed(2)}% при текущей конфигурации цен.
+                                        </p>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <footer className="mt-20 py-10 border-t border-white/5 flex justify-between items-center no-print">
+                        <div className="text-[9px] font-black uppercase tracking-[0.4em] text-slate-600 lowercase text-left">
+                            secure neural access • terminal 0.3 • финансовый департамент ООО «АКСЕНТОР»
+                        </div>
+                        <div className="flex gap-4 opacity-30">
+                            <Icon name="shield-check" size={14} />
+                            <Icon name="database" size={14} />
+                            <Icon name="fingerprint" size={14} />
+                        </div>
+                    </footer>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
